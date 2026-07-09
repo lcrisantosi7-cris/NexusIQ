@@ -1,0 +1,121 @@
+version: '3.9'
+
+# ─────────────────────────────────────────────────────────────────────────────
+# NexusIQ — Docker Compose (Development)
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+  # ── NexusIQ API ─────────────────────────────────────────────────────────────
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: builder   # Use builder stage in dev for hot reload
+    container_name: nexusiq-api
+    restart: unless-stopped
+    ports:
+      - '4000:4000'
+    environment:
+      - NODE_ENV=development
+      - PORT=4000
+      - MONGODB_URI=mongodb://mongo:27017/nexusiq
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+    env_file:
+      - .env
+    volumes:
+      - ./src:/app/src           # Hot reload
+      - ./logs:/app/logs         # Persist logs
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - nexusiq-network
+    command: ['npx', 'tsx', 'watch', 'src/server.ts']
+
+  # ── MongoDB ──────────────────────────────────────────────────────────────────
+  mongo:
+    image: mongo:7.0
+    container_name: nexusiq-mongo
+    restart: unless-stopped
+    ports:
+      - '27017:27017'
+    environment:
+      MONGO_INITDB_DATABASE: nexusiq
+    volumes:
+      - mongo-data:/data/db
+      - ./docker/mongo/init.js:/docker-entrypoint-initdb.d/init.js:ro
+    healthcheck:
+      test: ['CMD', 'mongosh', '--eval', "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - nexusiq-network
+
+  # ── Redis ────────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7.2-alpine
+    container_name: nexusiq-redis
+    restart: unless-stopped
+    ports:
+      - '6379:6379'
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - nexusiq-network
+
+  # ── Redis Commander (Dev UI) ─────────────────────────────────────────────────
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    container_name: nexusiq-redis-ui
+    restart: unless-stopped
+    ports:
+      - '8081:8081'
+    environment:
+      - REDIS_HOSTS=local:redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - nexusiq-network
+    profiles:
+      - dev-tools
+
+  # ── Mongo Express (Dev UI) ───────────────────────────────────────────────────
+  mongo-express:
+    image: mongo-express:1.0.2
+    container_name: nexusiq-mongo-ui
+    restart: unless-stopped
+    ports:
+      - '8082:8081'
+    environment:
+      ME_CONFIG_MONGODB_SERVER: mongo
+      ME_CONFIG_BASICAUTH: 'false'
+    depends_on:
+      mongo:
+        condition: service_healthy
+    networks:
+      - nexusiq-network
+    profiles:
+      - dev-tools
+
+volumes:
+  mongo-data:
+    name: nexusiq-mongo-data
+  redis-data:
+    name: nexusiq-redis-data
+
+networks:
+  nexusiq-network:
+    name: nexusiq-network
+    driver: bridge
